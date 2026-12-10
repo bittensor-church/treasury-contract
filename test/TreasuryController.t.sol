@@ -35,7 +35,8 @@ contract TreasuryControllerTest is Test {
     uint256 constant SUPPORT_THRESHOLD_NUMERATOR = 400;
     uint256 constant PROPOSAL_EXPIRATION_BLOCKS = 1000;
     uint256 constant TAO_LIMIT = 1000 ether;
-    uint256 constant ALPHA_LIMIT = 5000 ether;
+    uint256 constant ALPHA = 1e9; // alpha amounts are in rao
+    uint256 constant ALPHA_LIMIT = 5000 * ALPHA;
     uint256 constant ERC20_LIMIT = 10000 ether;
     uint256 constant RESET_PERIOD_MINUTES = 1440;
     uint256 constant PROPOSAL_LIMIT_RESET_PERIOD_MINUTES = 1440;
@@ -161,7 +162,7 @@ contract TreasuryControllerTest is Test {
     function test_Propose_Alpha() public {
         vm.prank(voter1);
         uint256 pid =
-            controller.proposeAlphaTransfer(bytes32("dstColdkey"), bytes32("hotkey"), 1, 1, 100 ether, "Alpha Prop");
+            controller.proposeAlphaTransfer(bytes32("dstColdkey"), bytes32("hotkey"), 1, 1, 100 * ALPHA, "Alpha Prop");
         assertEq(uint256(controller.state(pid)), uint256(IGovernor.ProposalState.Pending));
     }
 
@@ -193,7 +194,7 @@ contract TreasuryControllerTest is Test {
         _setupVoter(nonValidator, 5000, 2, false);
         vm.prank(nonValidator);
         vm.expectRevert("Not a validator");
-        controller.proposeAlphaTransfer(bytes32("dstColdkey"), bytes32("hotkey"), 1, 1, 100 ether, "Prop");
+        controller.proposeAlphaTransfer(bytes32("dstColdkey"), bytes32("hotkey"), 1, 1, 100 * ALPHA, "Prop");
     }
 
     function test_ProposeOrVoteNative_Revert_NonValidator() public {
@@ -217,7 +218,7 @@ contract TreasuryControllerTest is Test {
         _setupVoter(nonValidator, 5000, 2, false);
         vm.prank(nonValidator);
         vm.expectRevert("Not a validator");
-        controller.proposeOrVoteAlphaTransfer(bytes32("dstColdkey"), bytes32("hotkey"), 1, 1, 100 ether, "Prop");
+        controller.proposeOrVoteAlphaTransfer(bytes32("dstColdkey"), bytes32("hotkey"), 1, 1, 100 * ALPHA, "Prop");
     }
 
     function test_Revert_GenericPropose() public {
@@ -327,7 +328,7 @@ contract TreasuryControllerTest is Test {
     }
 
     function test_Execute_Alpha_Success() public {
-        uint256 amount = 300 ether;
+        uint256 amount = 300 * ALPHA;
         string memory desc = "Alpha Execute";
         bytes32 dst = bytes32("dstColdkey");
         bytes32 hk = bytes32("hk");
@@ -663,7 +664,7 @@ contract TreasuryControllerTest is Test {
     }
 
     function test_ProposeOrVote_Alpha_Lifecycle() public {
-        uint256 amount = 100 ether;
+        uint256 amount = 100 * ALPHA;
         string memory desc = "P&V Alpha";
         bytes32 dst = bytes32("dstColdkey");
         bytes32 hk = bytes32("hk");
@@ -1267,5 +1268,129 @@ contract TreasuryControllerTest is Test {
             1440,
             0
         );
+    }
+
+    // ─── Alpha amount / limit units ──────────────────────────────────────────
+
+    function _newTimelock() internal returns (TimelockController) {
+        return new TimelockController(1 days, new address[](0), new address[](0), admin);
+    }
+
+    function _deployControllerWithAlphaLimit(TimelockController tl, uint256 alphaLimit)
+        internal
+        returns (TreasuryController)
+    {
+        return new TreasuryController(
+            tl,
+            TARGET_NETUID,
+            "AlphaLimit",
+            7200,
+            50400,
+            0,
+            SUPPORT_THRESHOLD_NUMERATOR,
+            PROPOSAL_EXPIRATION_BLOCKS,
+            TAO_LIMIT,
+            alphaLimit,
+            ERC20_LIMIT,
+            RESET_PERIOD_MINUTES,
+            PROPOSAL_LIMIT_RESET_PERIOD_MINUTES,
+            PROPOSAL_LIMIT_PER_UID
+        );
+    }
+
+    function test_Constructor_RevertsAlphaLimitAboveMaxSupply() public {
+        // The old default (5000 ether) was a unit mistake: alpha is in rao, and no subnet has more than 21M alpha.
+        TimelockController tl = _newTimelock();
+        vm.expectRevert("Invalid alpha limit");
+        _deployControllerWithAlphaLimit(tl, 5000 ether);
+
+        vm.expectRevert("Invalid alpha limit");
+        _deployControllerWithAlphaLimit(tl, 21_000_000 * ALPHA + 1);
+    }
+
+    function test_Constructor_AcceptsLargestAlphaLimit() public {
+        TreasuryController c = _deployControllerWithAlphaLimit(_newTimelock(), 21_000_000 * ALPHA);
+        assertEq(c.ALPHA_LIMIT(), c.MAX_ALPHA_SUPPLY_RAO());
+    }
+
+    function test_ProposeAlpha_AcceptsExactLimit_RejectsOneAbove() public {
+        vm.prank(voter1);
+        uint256 pid = controller.proposeAlphaTransfer(bytes32("dst"), bytes32("hk"), 1, 1, ALPHA_LIMIT, "at limit");
+        assertGt(pid, 0);
+
+        vm.prank(voter1);
+        vm.expectRevert(TreasuryController.AlphaAmountTooLarge.selector);
+        controller.proposeAlphaTransfer(bytes32("dst"), bytes32("hk"), 1, 1, ALPHA_LIMIT + 1, "above limit");
+    }
+
+    function _assertAlphaAmountRejected(uint256 amount) internal {
+        vm.prank(voter1);
+        vm.expectRevert(TreasuryController.AlphaAmountTooLarge.selector);
+        controller.proposeAlphaTransfer(bytes32("dst"), bytes32("hk"), 1, 1, amount, "x");
+
+        vm.prank(voter1);
+        vm.expectRevert(TreasuryController.AlphaAmountTooLarge.selector);
+        controller.proposeOrVoteAlphaTransfer(bytes32("dst"), bytes32("hk"), 1, 1, amount, "x");
+
+        vm.expectRevert(TreasuryController.AlphaAmountTooLarge.selector);
+        controller.queueAlphaTransfer(bytes32("dst"), bytes32("hk"), 1, 1, amount, "x");
+
+        // execute checks the period limit first; either way the call never reaches the precompile
+        vm.expectRevert("Limit exceeded");
+        controller.executeAlphaTransfer(bytes32("dst"), bytes32("hk"), 1, 1, amount, "x");
+    }
+
+    function test_Alpha_Revert_AmountsTheChainDoesNotReadLiterally() public {
+        _assertAlphaAmountRejected(type(uint64).max); // "move the whole position"
+        _assertAlphaAmountRejected(uint256(type(uint64).max) + 1); // saturates to u64::MAX
+        _assertAlphaAmountRejected(100 ether); // wei-scaled amount
+    }
+
+    function testFuzz_Alpha_Revert_AnyAmountAboveLimit(uint256 amount) public {
+        _assertAlphaAmountRejected(bound(amount, ALPHA_LIMIT + 1, type(uint256).max));
+    }
+
+    function test_ExecuteAlpha_Revert_SecondTransferExceedsPeriodLimit() public {
+        bytes32 dst = bytes32("dstColdkey");
+        bytes32 hk = bytes32("hk");
+        uint256 amount = ALPHA_LIMIT / 2 + 1;
+
+        vm.prank(voter1);
+        uint256 pid1 = controller.proposeAlphaTransfer(dst, hk, 5, 5, amount, "half A");
+        vm.prank(voter1);
+        uint256 pid2 = controller.proposeAlphaTransfer(dst, hk, 5, 5, amount, "half B");
+        vm.roll(block.number + controller.votingDelay() + 1);
+        vm.prank(voter1);
+        controller.castVote(pid1, 1);
+        vm.prank(voter1);
+        controller.castVote(pid2, 1);
+        vm.roll(block.number + controller.votingPeriod() + 1);
+        controller.finalize(pid1);
+        controller.finalize(pid2);
+
+        controller.queueAlphaTransfer(dst, hk, 5, 5, amount, "half A");
+        controller.queueAlphaTransfer(dst, hk, 5, 5, amount, "half B");
+        vm.warp(block.timestamp + 1 days + 1);
+
+        controller.executeAlphaTransfer(dst, hk, 5, 5, amount, "half A");
+        vm.expectRevert("Limit exceeded");
+        controller.executeAlphaTransfer(dst, hk, 5, 5, amount, "half B");
+    }
+
+    function test_ExecuteAlpha_ExactLimitInRao() public {
+        uint256 amount = ALPHA_LIMIT;
+        string memory desc = "Alpha at limit";
+        bytes32 dst = bytes32("dstColdkey");
+        bytes32 hk = bytes32("hk");
+        vm.prank(voter1);
+        uint256 pid = controller.proposeAlphaTransfer(dst, hk, 5, 5, amount, desc);
+        _passProposal(pid);
+
+        controller.queueAlphaTransfer(dst, hk, 5, 5, amount, desc);
+        vm.warp(block.timestamp + 1 days + 1);
+
+        vm.expectEmit(true, true, true, true);
+        emit MockStakingV2.StakeTransferred(dst, hk, 5, 5, amount);
+        controller.executeAlphaTransfer(dst, hk, 5, 5, amount, desc);
     }
 }

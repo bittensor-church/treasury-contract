@@ -70,7 +70,7 @@ export PROPOSAL_THRESHOLD="${PROPOSAL_THRESHOLD:-0}"
 export QUORUM_BPS="${QUORUM_BPS:-100}"
 export PROPOSAL_EXPIRATION="${PROPOSAL_EXPIRATION:-1000}"
 export TAO_LIMIT="${TAO_LIMIT:-1000000000000000000000}"
-export ALPHA_LIMIT="${ALPHA_LIMIT:-5000000000000000000000}"
+export ALPHA_LIMIT="${ALPHA_LIMIT:-5000000000000}"            # 5000 α (rao, 1 α = 1e9)
 export ERC20_LIMIT="${ERC20_LIMIT:-10000000000000000000000}"
 export LIMIT_RESET_PERIOD_MIN="${LIMIT_RESET_PERIOD_MIN:-10080}"
 
@@ -92,6 +92,8 @@ ok()   { echo -e "  \033[1;32m✓\033[0m $1"; }
 warn() { echo -e "  \033[1;33m⚠ $1\033[0m"; }
 fail() { echo -e "  \033[1;31m✗ $1\033[0m"; exit 1; }
 
+# btcli >= 11.3 (bundled with subtensor >= v500): -w/-H instead of --wallet-name/--hotkey,
+# --yes instead of --no-prompt, --json for machine-readable results.
 btcli_cmd() { btcli "$@" --network "$CHAIN_ENDPOINT"; }
 
 h160_to_ss58() {
@@ -184,16 +186,16 @@ else
 fi
 
 if [[ "$NEED_REGEN" == "true" ]]; then
-    btcli wallet regen-coldkey --wallet-name "$ALICE_WALLET" \
+    btcli wallet regen-coldkey -w "$ALICE_WALLET" \
         --wallet-path "$HOME/.bittensor/wallets" \
-        --seed "$ALICE_COLDKEY_SEED" --no-use-password --overwrite 2>&1 | tail -3
+        --seed "$ALICE_COLDKEY_SEED" --no-password --overwrite 2>&1 | tail -3
     [[ -f "$ALICE_DIR/coldkeypub.txt" ]] || fail "Alice regen failed"
     ok "Alice regenerated (5Grwva...)"
 fi
 
 if [[ ! -f "$ALICE_DIR/hotkeys/$ALICE_HOTKEY_NAME" ]]; then
-    btcli wallet new-hotkey --wallet-name "$ALICE_WALLET" --hotkey "$ALICE_HOTKEY_NAME" \
-        --n-words 12 --no-use-password 2>&1 | tail -1
+    btcli wallet new-hotkey -w "$ALICE_WALLET" -H "$ALICE_HOTKEY_NAME" \
+        --n-words 12 < /dev/null 2>&1 | tail -1
     ok "Created hotkey '$ALICE_HOTKEY_NAME'"
 else
     ok "Alice hotkey '$ALICE_HOTKEY_NAME' exists"
@@ -242,8 +244,8 @@ DEPLOYER_BAL_INT=$(python3 -c "print(int(float('$DEPLOYER_BAL')))")
 
 if [[ "$DEPLOYER_BAL_INT" -lt 50 ]]; then
     btcli_cmd wallet transfer \
-        --wallet-name "$ALICE_WALLET" --dest "$DEPLOYER_SS58" \
-        --amount "$FUND_DEPLOYER_TAO" --allow-death --no-prompt 2>&1 | tail -2
+        -w "$ALICE_WALLET" --dest "$DEPLOYER_SS58" \
+        --amount "$FUND_DEPLOYER_TAO" --yes 2>&1 | tail -2
     ok "Transferred $FUND_DEPLOYER_TAO TAO → $DEPLOYER_ADDR"
 else
     ok "Already funded (${DEPLOYER_BAL} TAO)"
@@ -257,10 +259,10 @@ ok "Deployer balance: $(cast balance "$DEPLOYER_ADDR" --rpc-url "$RPC_URL" --eth
 log "Phase 1: Create subnet + start emissions"
 NETUID=""
 for attempt in 1 2 3 4 5; do
-    OUTPUT=$(printf '\n\n\n\n\n\n\n\n\n\n' | btcli_cmd subnets create \
-        --wallet-name "$ALICE_WALLET" --hotkey "$ALICE_HOTKEY_NAME" \
-        --no-prompt --no-mev-protection --subnet-name "treasury_e2e" 2>&1)
-    NETUID=$(echo "$OUTPUT" | sed -n 's/.*netuid: \([0-9]*\).*/\1/p' | tail -1)
+    OUTPUT=$(btcli_cmd subnets create \
+        -w "$ALICE_WALLET" -H "$ALICE_HOTKEY_NAME" \
+        --yes --no-mev-shield --json < /dev/null 2>&1 || true)
+    NETUID=$(echo "$OUTPUT" | python3 -c "import json,sys; print(json.load(sys.stdin)['data']['netuid'])" 2>/dev/null || true)
     [[ -n "$NETUID" ]] && break
     warn "subnets create attempt $attempt failed (likely mortal-era expiry), retrying..."
     sleep 6
@@ -268,32 +270,43 @@ done
 [[ -z "$NETUID" ]] && { echo "$OUTPUT"; fail "Could not extract netuid after retries"; }
 ok "Created subnet netuid=$NETUID"
 
-btcli_cmd subnets start --netuid "$NETUID" \
-    --wallet-name "$ALICE_WALLET" --hotkey "$ALICE_HOTKEY_NAME" --no-prompt 2>&1 | tail -1
+START_OUT=$(btcli_cmd hparams start --netuid "$NETUID" \
+    -w "$ALICE_WALLET" -H "$ALICE_HOTKEY_NAME" --yes --json < /dev/null 2>&1 || true)
+echo "$START_OUT" | grep -q '"success": true' || { echo "$START_OUT"; fail "hparams start failed"; }
 ok "Emissions started"
 
-btcli_cmd sudo set --netuid "$NETUID" \
-    --wallet-name "$ALICE_WALLET" --param max_regs_per_block --value 8 --no-prompt 2>&1 | tail -1 || true
+# max_regs_per_block is root-only in btcli 11.x → set via sudo (dev //Alice).
+python3 "$PROJECT_ROOT/tools/subnet_admin.py" set-max-regs-per-block \
+    --endpoint "$CHAIN_ENDPOINT" --netuid "$NETUID" --value 8 2>&1 | sed 's/^/  /' \
+    || fail "Could not set max_regs_per_block on netuid $NETUID"
+ok "max_regs_per_block → 8"
 
 log "Phase 2: Validator hotkey"
 if [[ ! -f "$ALICE_DIR/hotkeys/$VALIDATOR_HOTKEY_NAME" ]]; then
-    btcli wallet new-hotkey --wallet-name "$ALICE_WALLET" --hotkey "$VALIDATOR_HOTKEY_NAME" \
-        --n-words 12 --no-use-password 2>&1 | tail -1
+    btcli wallet new-hotkey -w "$ALICE_WALLET" -H "$VALIDATOR_HOTKEY_NAME" \
+        --n-words 12 < /dev/null 2>&1 | tail -1
 fi
 HOTKEY_B32=$(read_hotkey_pubkey "$ALICE_WALLET" "$VALIDATOR_HOTKEY_NAME")
 HOTKEY_SS58=$(read_hotkey_ss58 "$ALICE_WALLET" "$VALIDATOR_HOTKEY_NAME")
 ok "Validator hotkey SS58: $HOTKEY_SS58"
 
+# btcli 11.x refuses to submit burned registration outside MEV Shield, which is
+# inactive on a fresh localnet, so call register_limit directly.
+REGISTERED=false
 for attempt in 1 2 3; do
-    REG_OUT=$(btcli_cmd subnets register --netuid "$NETUID" \
-        --wallet-name "$ALICE_WALLET" --hotkey "$VALIDATOR_HOTKEY_NAME" --no-prompt 2>&1)
-    if echo "$REG_OUT" | grep -qE "Registered|Already|is already"; then
+    if python3 "$PROJECT_ROOT/tools/subnet_admin.py" register \
+        --endpoint "$CHAIN_ENDPOINT" \
+        --coldkey-uri "$ALICE_COLDKEY_SEED" \
+        --hotkey-ss58 "$HOTKEY_SS58" \
+        --netuid "$NETUID" 2>&1 | sed 's/^/  /'; then
+        REGISTERED=true
         ok "Registered on netuid $NETUID"
         break
     fi
     warn "Register attempt $attempt failed, retrying..."
     sleep 6
 done
+[[ "$REGISTERED" == "true" ]] || fail "Could not register $HOTKEY_SS58 on netuid $NETUID"
 
 log "Phase 3: Stake $STAKE_AMOUNT TAO"
 python3 "$PROJECT_ROOT/tools/subnet_admin.py" stake-add \
@@ -421,8 +434,8 @@ VAULT_BAL=$(cast balance "$VAULT_ADDR" --rpc-url "$RPC_URL" --ether 2>/dev/null 
 VAULT_BAL_INT=$(python3 -c "print(int(float('$VAULT_BAL')))")
 if [[ "$VAULT_BAL_INT" -lt "$VAULT_FUND_AMOUNT" ]]; then
     btcli_cmd wallet transfer \
-        --wallet-name "$ALICE_WALLET" --dest "$VAULT_SS58" \
-        --amount "$VAULT_FUND_AMOUNT" --allow-death --no-prompt 2>&1 | tail -2
+        -w "$ALICE_WALLET" --dest "$VAULT_SS58" \
+        --amount "$VAULT_FUND_AMOUNT" --yes 2>&1 | tail -2
     ok "Funded vault"
 else
     ok "Vault already funded (${VAULT_BAL} TAO ≥ $VAULT_FUND_AMOUNT TAO target)"
@@ -545,7 +558,7 @@ ok "tempo=$TEMPO, blocks_since_last_step=$BLOCKS_SINCE → next epoch in $BLOCKS
 ok "FirstEmissionBlockNumber=$FEB, SubtokenEnabled=$SUBTOKEN"
 
 if [[ "$FEB" == "None" ]]; then
-    fail "Emissions gate not open on netuid=$NETUID (FirstEmissionBlockNumber=None). Run \`btcli subnets start --netuid $NETUID\` as subnet owner and rerun."
+    fail "Emissions gate not open on netuid=$NETUID (FirstEmissionBlockNumber=None). Run \`btcli hparams start --netuid $NETUID\` as subnet owner and rerun."
 fi
 
 CURRENT_BLOCK=$(cast block-number --rpc-url "$RPC_URL")

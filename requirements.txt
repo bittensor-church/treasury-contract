@@ -2,10 +2,9 @@ web3>=7.10.0,<8.0
 
 requests>=2.32.0,<3.0
 
-bittensor >=9.4.0, <10.0, !=9.5.0, !=9.6.0
-
-bittensor-cli==9.20.1
-
-async-substrate-interface==1.6.4
+# bittensor 11.x ships `btcli` itself and supersedes the separate bittensor-cli
+# package. The localnet e2e scripts use btcli 11.x syntax (-w/-H, --yes,
+# `hparams start`, `subnets create --json`) and are tested against subtensor v500.
+bittensor==11.3.8
 
 substrate-interface>=1.7.0
