@@ -806,6 +806,49 @@ contract TreasuryControllerTest is Test {
         controller.finalize(pid);
     }
 
+    function test_Finalize_Revert_NonexistentProposal() public {
+        uint256 unknownId = 12345;
+        vm.expectRevert(abi.encodeWithSelector(IGovernor.GovernorNonexistentProposal.selector, unknownId));
+        controller.finalize(unknownId);
+        assertFalse(controller.isFinalized(unknownId));
+    }
+
+    function test_Finalize_CannotPoisonFutureProposalId() public {
+        string memory desc = "Agreed In Advance";
+        (address[] memory targets, uint256[] memory values, bytes[] memory calldatas) =
+            _nativePayload(address(target), 10);
+        uint256 futureId = controller.hashProposal(targets, values, calldatas, keccak256(bytes(desc)));
+
+        // A stranger tries to finalize the id before anyone proposes it.
+        address stranger = makeAddr("stranger");
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(IGovernor.GovernorNonexistentProposal.selector, futureId));
+        controller.finalize(futureId);
+
+        // The real proposal gets the same id and can still pass.
+        uint256 pid = _createNativeProposal(voter1, 10, desc);
+        assertEq(pid, futureId);
+        _rollToActive();
+        vm.prank(voter1);
+        controller.castVote(pid, 1);
+        _rollToEnd();
+        controller.finalize(pid);
+        assertEq(uint256(controller.state(pid)), uint256(IGovernor.ProposalState.Succeeded));
+    }
+
+    function _nativePayload(address recipient, uint256 amount)
+        internal
+        pure
+        returns (address[] memory targets, uint256[] memory values, bytes[] memory calldatas)
+    {
+        targets = new address[](1);
+        values = new uint256[](1);
+        calldatas = new bytes[](1);
+        targets[0] = recipient;
+        values[0] = amount;
+        calldatas[0] = "";
+    }
+
     function test_Finalize_Permissionless() public {
         uint256 pid = _createNativeProposal(voter1, 10, "Anyone Finalizes");
         _rollToActive();
