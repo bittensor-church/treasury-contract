@@ -78,6 +78,9 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
     error NotYetFinalizable();
     error AlreadyFinalized();
     error AlphaAmountTooLarge();
+    error NativeAmountTooLarge();
+    error ERC20AmountTooLarge();
+    error InvalidToken();
 
     modifier onlyValidator(address account) {
         require(_isValidator(account), "Not a validator");
@@ -105,7 +108,11 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
         GovernorTimelockControl(_timelock)
     {
         TARGET_NETUID = _netuid;
+        // finalize() requires forVotes > total * numerator / 10000, which can never hold at 10000 or more.
+        require(_supportThresholdNumerator < 10_000, "Invalid support threshold");
         SUPPORT_THRESHOLD_NUMERATOR = _supportThresholdNumerator;
+        // With 0, state() reports Expired right after the deadline, so no proposal could ever be queued.
+        require(_proposalExpirationBlocks > 0, "Invalid proposal expiration");
         proposalExpirationBlocks = _proposalExpirationBlocks;
 
         require(_limitResetPeriodMinutes > 0, "Invalid reset period");
@@ -125,9 +132,11 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
 
     function _buildNativePayload(address recipient, uint256 amount)
         internal
-        pure
+        view
         returns (address[] memory targets, uint256[] memory values, bytes[] memory calldatas)
     {
+        // Above the per-period limit a transfer could pass a vote but never execute.
+        if (amount > TAO_LIMIT) revert NativeAmountTooLarge();
         targets = new address[](1);
         values = new uint256[](1);
         calldatas = new bytes[](1);
@@ -138,9 +147,13 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
 
     function _buildERC20Payload(address token, address recipient, uint256 amount)
         internal
-        pure
+        view
         returns (address[] memory targets, uint256[] memory values, bytes[] memory calldatas)
     {
+        // A call to an address without code succeeds, so the transfer would be "executed" and move nothing.
+        // address(0) would also share the native TAO limit bucket (bytes32(0)).
+        if (token.code.length == 0) revert InvalidToken();
+        if (amount > ERC20_LIMIT) revert ERC20AmountTooLarge();
         targets = new address[](1);
         values = new uint256[](1);
         calldatas = new bytes[](1);
