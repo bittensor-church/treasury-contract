@@ -1393,4 +1393,117 @@ contract TreasuryControllerTest is Test {
         emit MockStakingV2.StakeTransferred(dst, hk, 5, 5, amount);
         controller.executeAlphaTransfer(dst, hk, 5, 5, amount, desc);
     }
+
+    // ─── Input hardening: limits at propose time, token validation, constructor bounds ───
+
+    function test_Native_Revert_AmountAboveLimit_OnEveryPath() public {
+        uint256 amount = TAO_LIMIT + 1;
+
+        vm.prank(voter1);
+        vm.expectRevert(TreasuryController.NativeAmountTooLarge.selector);
+        controller.proposeNativeTransfer(address(target), amount, "x");
+
+        vm.prank(voter1);
+        vm.expectRevert(TreasuryController.NativeAmountTooLarge.selector);
+        controller.proposeOrVoteNativeTransfer(address(target), amount, "x");
+
+        vm.expectRevert(TreasuryController.NativeAmountTooLarge.selector);
+        controller.queueNativeTransfer(address(target), amount, "x");
+    }
+
+    function test_Native_AcceptsExactLimit() public {
+        uint256 pid = _createNativeProposal(voter1, TAO_LIMIT, "at limit");
+        assertGt(pid, 0);
+    }
+
+    function test_ERC20_Revert_AmountAboveLimit_OnEveryPath() public {
+        uint256 amount = ERC20_LIMIT + 1;
+
+        vm.prank(voter1);
+        vm.expectRevert(TreasuryController.ERC20AmountTooLarge.selector);
+        controller.proposeERC20Transfer(address(mockToken), address(target), amount, "x");
+
+        vm.prank(voter1);
+        vm.expectRevert(TreasuryController.ERC20AmountTooLarge.selector);
+        controller.proposeOrVoteERC20Transfer(address(mockToken), address(target), amount, "x");
+
+        vm.expectRevert(TreasuryController.ERC20AmountTooLarge.selector);
+        controller.queueERC20Transfer(address(mockToken), address(target), amount, "x");
+    }
+
+    function test_ERC20_AcceptsExactLimit() public {
+        vm.prank(voter1);
+        uint256 pid = controller.proposeERC20Transfer(address(mockToken), address(target), ERC20_LIMIT, "at limit");
+        assertGt(pid, 0);
+    }
+
+    function _assertInvalidToken(address token) internal {
+        vm.prank(voter1);
+        vm.expectRevert(TreasuryController.InvalidToken.selector);
+        controller.proposeERC20Transfer(token, address(target), 1 ether, "x");
+
+        vm.prank(voter1);
+        vm.expectRevert(TreasuryController.InvalidToken.selector);
+        controller.proposeOrVoteERC20Transfer(token, address(target), 1 ether, "x");
+
+        vm.expectRevert(TreasuryController.InvalidToken.selector);
+        controller.queueERC20Transfer(token, address(target), 1 ether, "x");
+    }
+
+    function test_ERC20_Revert_ZeroTokenAddress() public {
+        // address(0) would share the native TAO limit bucket (bytes32(0)) and the call would "succeed" doing nothing.
+        _assertInvalidToken(address(0));
+    }
+
+    function test_ERC20_Revert_TokenWithoutCode() public {
+        // A call to an address with no code succeeds, so the transfer would be marked executed and move nothing.
+        _assertInvalidToken(makeAddr("eoa"));
+    }
+
+    function test_Constructor_Revert_UnreachableSupportThreshold() public {
+        // forVotes > total * numerator / 10000 can never hold when the numerator is 10000 or more.
+        TimelockController tl = _newTimelock();
+        vm.expectRevert("Invalid support threshold");
+        new TreasuryController(
+            tl,
+            TARGET_NETUID,
+            "UnreachableThreshold",
+            7200,
+            50400,
+            0,
+            10_000,
+            PROPOSAL_EXPIRATION_BLOCKS,
+            TAO_LIMIT,
+            ALPHA_LIMIT,
+            ERC20_LIMIT,
+            RESET_PERIOD_MINUTES,
+            PROPOSAL_LIMIT_RESET_PERIOD_MINUTES,
+            PROPOSAL_LIMIT_PER_UID
+        );
+
+        TreasuryController c = _deployControllerWithThreshold(9_999);
+        assertEq(c.SUPPORT_THRESHOLD_NUMERATOR(), 9_999);
+    }
+
+    function test_Constructor_Revert_ZeroProposalExpiration() public {
+        // With 0, state() turns Expired in the first block after the deadline, so nothing can be queued.
+        TimelockController tl = _newTimelock();
+        vm.expectRevert("Invalid proposal expiration");
+        new TreasuryController(
+            tl,
+            TARGET_NETUID,
+            "ZeroExpiration",
+            7200,
+            50400,
+            0,
+            SUPPORT_THRESHOLD_NUMERATOR,
+            0,
+            TAO_LIMIT,
+            ALPHA_LIMIT,
+            ERC20_LIMIT,
+            RESET_PERIOD_MINUTES,
+            PROPOSAL_LIMIT_RESET_PERIOD_MINUTES,
+            PROPOSAL_LIMIT_PER_UID
+        );
+    }
 }
