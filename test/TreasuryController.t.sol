@@ -806,6 +806,63 @@ contract TreasuryControllerTest is Test {
         controller.finalize(pid);
     }
 
+    function _nativeProposalId(uint256 amount, string memory desc) internal view returns (uint256) {
+        address[] memory targets = new address[](1);
+        uint256[] memory values = new uint256[](1);
+        bytes[] memory calldatas = new bytes[](1);
+        targets[0] = address(target);
+        values[0] = amount;
+        calldatas[0] = "";
+        return controller.hashProposal(targets, values, calldatas, keccak256(bytes(desc)));
+    }
+
+    function test_Finalize_Revert_NonexistentProposal() public {
+        uint256 futureId = _nativeProposalId(42, "Not yet proposed");
+
+        vm.prank(makeAddr("attacker"));
+        vm.expectRevert(abi.encodeWithSelector(IGovernor.GovernorNonexistentProposal.selector, futureId));
+        controller.finalize(futureId);
+
+        assertFalse(controller.isFinalized(futureId));
+    }
+
+    function test_Finalize_PrefinalizeAttempt_DoesNotBlockLaterProposal() public {
+        // An attacker computes the id of a proposal that is not on chain yet (from the mempool or an
+        // agreed description) and tries to finalize it first. That must fail, so the real proposal can pass.
+        string memory desc = "Front-run target";
+        uint256 futureId = _nativeProposalId(42, desc);
+
+        vm.prank(makeAddr("attacker"));
+        vm.expectRevert(abi.encodeWithSelector(IGovernor.GovernorNonexistentProposal.selector, futureId));
+        controller.finalize(futureId);
+
+        uint256 pid = _createNativeProposal(voter1, 42, desc);
+        assertEq(pid, futureId);
+        _passProposal(pid);
+
+        assertEq(uint256(controller.state(pid)), uint256(IGovernor.ProposalState.Succeeded));
+    }
+
+    function test_Finalize_PrefinalizeAttempt_DoesNotBlockProposeOrVote() public {
+        string memory desc = "Agreed off-chain description";
+        uint256 futureId = _nativeProposalId(42, desc);
+
+        vm.prank(makeAddr("attacker"));
+        vm.expectRevert(abi.encodeWithSelector(IGovernor.GovernorNonexistentProposal.selector, futureId));
+        controller.finalize(futureId);
+
+        vm.prank(voter1);
+        uint256 pid = controller.proposeOrVoteNativeTransfer(address(target), 42, desc);
+        assertEq(pid, futureId);
+        _rollToActive();
+        vm.prank(voter1);
+        controller.proposeOrVoteNativeTransfer(address(target), 42, desc);
+        _rollToEnd();
+        controller.finalize(pid);
+
+        assertEq(uint256(controller.state(pid)), uint256(IGovernor.ProposalState.Succeeded));
+    }
+
     function test_Finalize_Permissionless() public {
         uint256 pid = _createNativeProposal(voter1, 10, "Anyone Finalizes");
         _rollToActive();
