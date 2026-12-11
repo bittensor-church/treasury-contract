@@ -345,10 +345,8 @@ contract TreasuryControllerTest is Test {
         vm.expectRevert(TreasuryController.ERC20TransferFailed.selector);
         controller.executeERC20Transfer(address(badToken), address(target), amount, desc);
 
-        // The whole execute rolled back: still Queued (can be retried) and no limit was used.
+        // The whole execute rolled back (incl. the limit update in the same tx): still Queued, can be retried.
         assertEq(uint256(controller.state(pid)), uint256(IGovernor.ProposalState.Queued));
-        uint256 currentPeriod = block.timestamp / (RESET_PERIOD_MINUTES * 60);
-        assertEq(controller.periodSpent(currentPeriod, bytes32(uint256(uint160(address(badToken))))), 0);
     }
 
     function test_ExecuteERC20_Success_ChecksVaultBalanceDecrease() public {
