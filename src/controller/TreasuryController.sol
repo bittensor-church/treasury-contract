@@ -45,6 +45,9 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
     /// @dev 21,000,000 alpha per subnet, in rao (1 alpha = 1e9).
     uint256 public constant MAX_ALPHA_SUPPLY_RAO = 21_000_000 * 1e9;
 
+    /// @dev Wei a share-based ERC20 (stETH-style) may round a transfer down by; see executeERC20Transfer.
+    uint256 public constant ERC20_ROUNDING_TOLERANCE = 2;
+
     uint16 public immutable TARGET_NETUID;
     uint256 public immutable SUPPORT_THRESHOLD_NUMERATOR;
 
@@ -73,6 +76,7 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
     event ProposalFinalized(uint256 indexed proposalId, uint256 forVotes, uint256 threshold, bool passed);
 
     error InvalidVoteSupport();
+    error ERC20TransferFailed();
     error VoteBySigDisabled();
     error VoteWithParamsDisabled();
     error NotYetFinalizable();
@@ -339,7 +343,19 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
         _updateLimit(bytes32(uint256(uint160(token))), amount, ERC20_LIMIT);
         (address[] memory targets, uint256[] memory values, bytes[] memory calldatas) =
             _buildERC20Payload(token, recipient, amount);
-        return super.execute(targets, values, calldatas, keccak256(bytes(description)));
+
+        // The timelock calls `transfer` with a low-level call and ignores its return value, so a token that
+        // returns false (or does nothing) would leave the proposal Executed and the limit used with no tokens
+        // moved. Require the vault balance to drop by `amount` (minus a few wei of rounding that share-based
+        // tokens such as stETH apply) and by more than zero; otherwise revert so the proposal stays Queued and
+        // the limit is not consumed.
+        address vault = timelock();
+        uint256 balanceBefore = IERC20(token).balanceOf(vault);
+        uint256 proposalId = super.execute(targets, values, calldatas, keccak256(bytes(description)));
+        uint256 balanceAfter = IERC20(token).balanceOf(vault);
+        if (balanceAfter >= balanceBefore) revert ERC20TransferFailed();
+        if (balanceBefore - balanceAfter + ERC20_ROUNDING_TOLERANCE < amount) revert ERC20TransferFailed();
+        return proposalId;
     }
 
     function executeAlphaTransfer(

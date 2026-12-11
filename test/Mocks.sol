@@ -145,7 +145,7 @@ contract MockERC20 is IERC20 {
         totalSupply += amount;
     }
 
-    function transfer(address to, uint256 amount) external override returns (bool) {
+    function transfer(address to, uint256 amount) external virtual override returns (bool) {
         require(balanceOf[msg.sender] >= amount, "Insufficient balance");
         balanceOf[msg.sender] -= amount;
         balanceOf[to] += amount;
@@ -182,5 +182,23 @@ contract MockStakingV2 is IStakingV2 {
         uint256 amountAlpha
     ) external {
         emit StakeTransferred(destinationColdkey, hotkey, originNetuid, destinationNetuid, amountAlpha);
+    }
+}
+
+/// @dev Non-reverting token that reports failure: transfer returns false and moves nothing.
+contract FalseReturnERC20 is MockERC20 {
+    function transfer(address, uint256) external pure override returns (bool) {
+        return false;
+    }
+}
+
+/// @dev Share-based token (stETH-style) that rounds the moved amount down by 1 wei.
+contract ShareRoundingERC20 is MockERC20 {
+    function transfer(address to, uint256 amount) external override returns (bool) {
+        uint256 moved = amount == 0 ? 0 : amount - 1;
+        require(balanceOf[msg.sender] >= moved, "Insufficient balance");
+        balanceOf[msg.sender] -= moved;
+        balanceOf[to] += moved;
+        return true;
     }
 }

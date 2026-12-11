@@ -11,6 +11,8 @@ import {
     MockUidLookup,
     MockMetagraph,
     MockERC20,
+    FalseReturnERC20,
+    ShareRoundingERC20,
     MockStakingV2,
     RevertingReceiver
 } from "./Mocks.sol";
@@ -325,6 +327,89 @@ contract TreasuryControllerTest is Test {
         controller.executeERC20Transfer(address(mockToken), address(target), amount, desc);
 
         assertEq(mockToken.balanceOf(address(target)), amount);
+    }
+
+    // ─── ERC20 execution must move the tokens ────────────────────────────────
+
+    function _passAndQueueERC20(address token, uint256 amount, string memory desc) internal returns (uint256 pid) {
+        vm.prank(voter1);
+        pid = controller.proposeERC20Transfer(token, address(target), amount, desc);
+        _passProposal(pid);
+        controller.queueERC20Transfer(token, address(target), amount, desc);
+        vm.warp(block.timestamp + 1 days + 1);
+    }
+
+    function test_ExecuteERC20_Success_ShareTokenRoundsDownOneWei() public {
+        // stETH-style tokens move `amount - 1`; the execute must not get stuck on that rounding.
+        ShareRoundingERC20 shareToken = new ShareRoundingERC20();
+        shareToken.mint(address(timelock), 1000 ether);
+        uint256 pid = _passAndQueueERC20(address(shareToken), 200 ether, "Share token");
+
+        controller.executeERC20Transfer(address(shareToken), address(target), 200 ether, "Share token");
+
+        assertEq(shareToken.balanceOf(address(target)), 200 ether - 1);
+        assertEq(uint256(controller.state(pid)), uint256(IGovernor.ProposalState.Executed));
+    }
+
+    function test_ExecuteERC20_Revert_TokenReturnsFalse_TinyAmount() public {
+        // The rounding tolerance must not let a no-op transfer of a tiny amount through.
+        FalseReturnERC20 badToken = new FalseReturnERC20();
+        badToken.mint(address(timelock), 10);
+        _passAndQueueERC20(address(badToken), 1, "Tiny false return");
+
+        vm.expectRevert(TreasuryController.ERC20TransferFailed.selector);
+        controller.executeERC20Transfer(address(badToken), address(target), 1, "Tiny false return");
+    }
+
+    function test_ExecuteERC20_Revert_TokenReturnsFalse() public {
+        FalseReturnERC20 badToken = new FalseReturnERC20();
+        uint256 amount = 200 ether;
+        string memory desc = "False return";
+        badToken.mint(address(timelock), amount);
+
+        vm.prank(voter1);
+        uint256 pid = controller.proposeERC20Transfer(address(badToken), address(target), amount, desc);
+        _passProposal(pid);
+        controller.queueERC20Transfer(address(badToken), address(target), amount, desc);
+        vm.warp(block.timestamp + 1 days + 1);
+
+        vm.expectRevert(TreasuryController.ERC20TransferFailed.selector);
+        controller.executeERC20Transfer(address(badToken), address(target), amount, desc);
+
+        // The whole execute rolled back (incl. the limit update in the same tx): still Queued, can be retried.
+        assertEq(uint256(controller.state(pid)), uint256(IGovernor.ProposalState.Queued));
+    }
+
+    function test_ExecuteERC20_Success_ChecksVaultBalanceDecrease() public {
+        uint256 amount = 200 ether;
+        string memory desc = "Balance checked";
+        mockToken.mint(address(timelock), amount * 2);
+
+        vm.prank(voter1);
+        uint256 pid = controller.proposeERC20Transfer(address(mockToken), address(target), amount, desc);
+        _passProposal(pid);
+        controller.queueERC20Transfer(address(mockToken), address(target), amount, desc);
+        vm.warp(block.timestamp + 1 days + 1);
+        controller.executeERC20Transfer(address(mockToken), address(target), amount, desc);
+
+        assertEq(mockToken.balanceOf(address(timelock)), amount);
+        assertEq(mockToken.balanceOf(address(target)), amount);
+        assertEq(uint256(controller.state(pid)), uint256(IGovernor.ProposalState.Executed));
+    }
+
+    // ─── #proposer= description suffix (OZ) blocks front-run + cancel ────────
+
+    function test_ProposerSuffix_BlocksFrontRunnerFromTakingProposal() public {
+        // voter1 binds the description to itself; another validator copies the pending tx.
+        string memory desc = string.concat("Bound proposal#proposer=", vm.toString(voter1));
+
+        vm.prank(voter2);
+        vm.expectRevert(abi.encodeWithSelector(IGovernor.GovernorRestrictedProposer.selector, voter2));
+        controller.proposeNativeTransfer(address(target), 42, desc);
+
+        vm.prank(voter1);
+        uint256 pid = controller.proposeNativeTransfer(address(target), 42, desc);
+        assertEq(controller.proposalProposer(pid), voter1);
     }
 
     function test_Execute_Alpha_Success() public {

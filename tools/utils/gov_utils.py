@@ -35,3 +35,22 @@ def alpha_to_rao(amount: Decimal) -> int:
     if amount.as_tuple().exponent < -9:
         raise ValueError(f"Amount {amount} has more than 9 decimal places")
     return int(amount.scaleb(9))
+
+
+PROPOSER_SUFFIX = "#proposer="
+
+
+def with_proposer_suffix(description: str, proposer: str) -> str:
+    """Bind a description to its proposer (OZ Governor `#proposer=0x...` convention).
+
+    Governor.propose reverts with GovernorRestrictedProposer when the description ends with
+    `#proposer=<addr>` and the sender is someone else, so a copied pending tx cannot be front-run
+    (and then cancelled while Pending by the front-runner).
+    """
+    idx = description.rfind(PROPOSER_SUFFIX)
+    if idx != -1:
+        existing = description[idx + len(PROPOSER_SUFFIX):]
+        if existing.lower() != proposer.lower():
+            raise ValueError(f"Description is already bound to another proposer: {existing}")
+        return description
+    return f"{description}{PROPOSER_SUFFIX}{proposer}"

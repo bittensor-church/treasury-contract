@@ -10,13 +10,17 @@ if str(current_dir) not in sys.path:
 from utils.contract_loader import load_contract
 from utils.common import setup_web3_with_account, add_web3_arguments
 from utils.tx_handler import execute_transaction
-from utils.gov_utils import alpha_to_rao, decode_ss58_to_bytes32, parse_amount, parse_hotkey
+from utils.gov_utils import alpha_to_rao, decode_ss58_to_bytes32, parse_amount, parse_hotkey, with_proposer_suffix
 
 def main():
     parser = argparse.ArgumentParser(description="Propose Typed Proposal")
     parser.add_argument("governor", help="Governor Address")
     parser.add_argument("--type", required=True, choices=['native', 'alpha', 'erc20'], help="Proposal Type")
     parser.add_argument("--description", required=True, help="Proposal Description")
+    parser.add_argument("--bind-proposer", action="store_true",
+                        help="Append '#proposer=<your address>' to the description so nobody else can submit "
+                             "(and then cancel) this exact proposal first. Use the printed full description "
+                             "for queue/execute.")
 
     parser.add_argument("--amount", required=True, type=parse_amount)
     parser.add_argument("--recipient", required=True, help="Recipient EVM or SS58 (for alpha)")
@@ -39,6 +43,13 @@ def main():
     except Exception as e:
         sys.exit(f"Error loading Governor: {e}")
 
+    description = args.description
+    if args.bind_proposer:
+        try:
+            description = with_proposer_suffix(args.description, account.address)
+        except ValueError as e:
+            sys.exit(f"Error: {e}")
+
     fn = None
 
     if args.type == 'native':
@@ -46,7 +57,7 @@ def main():
         fn = governor.functions.proposeNativeTransfer(
             w3.to_checksum_address(args.recipient),
             amount_wei,
-            args.description
+            description
         )
 
     elif args.type == 'erc20':
@@ -58,7 +69,7 @@ def main():
             w3.to_checksum_address(args.token),
             w3.to_checksum_address(args.recipient),
             amount_wei,
-            args.description
+            description
         )
 
     elif args.type == 'alpha':
@@ -76,10 +87,12 @@ def main():
             args.origin_netuid,
             dest_netuid,
             amount_rao,
-            args.description
+            description
         )
 
     print(f"--- PROPOSE: {args.type.upper()} TRANSFER ---")
+    if description != args.description:
+        print(f"Description (use this exact string for queue/execute): {description}")
     receipt = execute_transaction(w3, account, fn, force_gas_price_gwei=args.force_gas_price_gwei)
 
     try:
