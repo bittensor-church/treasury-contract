@@ -533,6 +533,13 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
     }
 
     function finalize(uint256 proposalId) external {
+        // proposalDeadline() is 0 for an unknown id, so without this check anyone could finalize
+        // (and permanently fail) a proposal id before it is proposed.
+        if (proposalSnapshot(proposalId) == 0) revert GovernorNonexistentProposal(proposalId);
+        // A canceled proposal has no result to record; finalizing it would only emit a misleading event.
+        if (state(proposalId) == ProposalState.Canceled) {
+            revert GovernorUnexpectedProposalState(proposalId, ProposalState.Canceled, bytes32(0));
+        }
         if (_finalized[proposalId]) revert AlreadyFinalized();
         if (clock() <= proposalDeadline(proposalId)) revert NotYetFinalizable();
 
