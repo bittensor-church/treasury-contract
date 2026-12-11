@@ -10,7 +10,7 @@ if str(current_dir) not in sys.path:
 from utils.contract_loader import load_contract
 from utils.common import setup_web3_with_account, add_web3_arguments
 from utils.tx_handler import execute_transaction
-from utils.gov_utils import decode_ss58_to_bytes32, parse_hotkey
+from utils.gov_utils import alpha_to_rao, decode_ss58_to_bytes32, parse_amount, parse_hotkey
 
 def main():
     parser = argparse.ArgumentParser(description="Propose Typed Proposal")
@@ -18,7 +18,7 @@ def main():
     parser.add_argument("--type", required=True, choices=['native', 'alpha', 'erc20'], help="Proposal Type")
     parser.add_argument("--description", required=True, help="Proposal Description")
 
-    parser.add_argument("--amount", required=True, type=float)
+    parser.add_argument("--amount", required=True, type=parse_amount)
     parser.add_argument("--recipient", required=True, help="Recipient EVM or SS58 (for alpha)")
 
     parser.add_argument("--token", help="Token Address (ERC20 only)")
@@ -42,7 +42,7 @@ def main():
     fn = None
 
     if args.type == 'native':
-        amount_wei = w3.to_wei(str(args.amount), 'ether')
+        amount_wei = w3.to_wei(args.amount, 'ether')
         fn = governor.functions.proposeNativeTransfer(
             w3.to_checksum_address(args.recipient),
             amount_wei,
@@ -53,7 +53,7 @@ def main():
         if not args.token:
             sys.exit("Error: --token is required for ERC20 proposals")
 
-        amount_wei = w3.to_wei(str(args.amount), 'ether')
+        amount_wei = w3.to_wei(args.amount, 'ether')
         fn = governor.functions.proposeERC20Transfer(
             w3.to_checksum_address(args.token),
             w3.to_checksum_address(args.recipient),
@@ -66,7 +66,7 @@ def main():
             sys.exit("Error: --origin-netuid and --hotkey are required for Alpha proposals")
 
         dest_netuid = args.destination_netuid if args.destination_netuid is not None else args.origin_netuid
-        amount_rao = int(args.amount * 1_000_000_000)
+        amount_rao = alpha_to_rao(args.amount)
         destination_coldkey_b32 = decode_ss58_to_bytes32(args.recipient)
         hotkey_b32 = parse_hotkey(args.hotkey)
 

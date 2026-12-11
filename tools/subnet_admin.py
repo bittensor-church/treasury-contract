@@ -13,6 +13,12 @@ Subnet admin helpers for local E2E testing:
                                    (bypasses the MEV-shield path that btcli stake add uses)
   - set-weights                    direct SubtensorModule.set_weights signed by a hotkey seed
                                    (bypasses the bittensor SDK's "too soon to commit" guard)
+  - register                       direct SubtensorModule.register_limit signed by the caller's
+                                   coldkey seed. btcli >= 11.3 only submits burned registration
+                                   through MEV Shield, which is not active on a fresh localnet.
+                                   No-op if the hotkey is already registered on the netuid.
+  - set-max-regs-per-block         sudo: AdminUtils.sudo_set_max_registrations_per_block. Root-only
+                                   since btcli 11.x (no longer an owner-settable hyperparameter).
   - get-uid                        prints the UID of a hotkey on a netuid; empty if not registered
 
 Intended for localnet with dev //Alice as sudo.
@@ -43,6 +49,16 @@ def sudo_call(si: SubstrateInterface, sudo_keypair: Keypair, inner_call) -> None
     receipt = si.submit_extrinsic(extrinsic, wait_for_inclusion=True)
     if not receipt.is_success:
         raise SystemExit(f"Sudo call failed: {receipt.error_message}")
+    # Sudo.sudo itself succeeds even when the wrapped call fails; the inner result is
+    # only reported in the Sudid event, so is_success alone cannot be trusted here.
+    for event in receipt.triggered_events:
+        ev = event.value["event"]
+        if ev["module_id"] == "Sudo" and ev["event_id"] == "Sudid":
+            result = ev["attributes"]["sudo_result"]
+            if isinstance(result, dict) and "Err" in result:
+                raise SystemExit(f"Sudo inner call failed: {result['Err']}")
+            return
+    raise SystemExit("Sudo call included but no Sudid event was emitted")
 
 
 def disable_commit_reveal(endpoint: str, netuid: int, sudo_uri: str) -> None:
@@ -169,6 +185,69 @@ def set_weights(endpoint: str, hotkey_uri: str, netuid: int, uids: list[int], we
     print(f"set_weights ok (hotkey={hk.ss58_address} netuid={netuid} uids={uids} weights={weights})")
 
 
+def register(endpoint: str, coldkey_uri: str, hotkey_ss58: str, netuid: int, limit_tao: float) -> None:
+    si = SubstrateInterface(url=endpoint)
+    ck = _make_keypair(coldkey_uri)
+
+    existing = si.query("SubtensorModule", "Uids", [netuid, hotkey_ss58]).value
+    if existing is not None:
+        print(f"already registered (hotkey={hotkey_ss58} netuid={netuid} uid={existing})")
+        return
+
+    call = si.compose_call(
+        call_module="SubtensorModule",
+        call_function="register_limit",
+        call_params={
+            "netuid": netuid,
+            "hotkey": hotkey_ss58,
+            "limit_price": _tao_to_rao(limit_tao),
+        },
+    )
+    ext = si.create_signed_extrinsic(call=call, keypair=ck)
+    receipt = si.submit_extrinsic(ext, wait_for_inclusion=True)
+    if not receipt.is_success:
+        raise SystemExit(f"register_limit failed: {receipt.error_message}")
+    uid = si.query("SubtensorModule", "Uids", [netuid, hotkey_ss58]).value
+    print(f"registered (coldkey={ck.ss58_address} hotkey={hotkey_ss58} netuid={netuid} uid={uid})")
+
+
+def set_max_regs_per_block(endpoint: str, netuid: int, value: int, sudo_uri: str) -> None:
+    si = SubstrateInterface(url=endpoint)
+    sudo_kp = Keypair.create_from_uri(sudo_uri)
+
+    if not 0 <= value <= 0xFFFF:
+        raise SystemExit(f"--value must fit in u16, got {value}")
+
+    current = si.query("SubtensorModule", "MaxRegistrationsPerBlock", [netuid]).value
+    if current == value:
+        print(f"MaxRegistrationsPerBlock[{netuid}] already {value}")
+        return
+
+    # The extrinsic is refused during the admin freeze window before each epoch. On a
+    # fast-runtime localnet the default window (10) covers the whole tempo (10), so open it.
+    window = si.query("SubtensorModule", "AdminFreezeWindow").value
+    if window != 0:
+        inner = si.compose_call(
+            call_module="AdminUtils",
+            call_function="sudo_set_admin_freeze_window",
+            call_params={"window": 0},
+        )
+        sudo_call(si, sudo_kp, inner)
+        print(f"AdminFreezeWindow: {window} -> 0")
+
+    inner = si.compose_call(
+        call_module="AdminUtils",
+        call_function="sudo_set_max_registrations_per_block",
+        call_params={"netuid": netuid, "max_registrations_per_block": value},
+    )
+    sudo_call(si, sudo_kp, inner)
+
+    stored = si.query("SubtensorModule", "MaxRegistrationsPerBlock", [netuid]).value
+    if stored != value:
+        raise SystemExit(f"MaxRegistrationsPerBlock[{netuid}] is {stored} after setting {value}")
+    print(f"MaxRegistrationsPerBlock[{netuid}]: {current} -> {stored}")
+
+
 def get_uid(endpoint: str, netuid: int, hotkey_b32_or_ss58: str) -> None:
     si = SubstrateInterface(url=endpoint)
 
@@ -238,6 +317,23 @@ def main() -> None:
     w.add_argument("--uids", required=True, help="Comma-separated UIDs")
     w.add_argument("--weights", required=True, help="Comma-separated u16 weights matching --uids")
 
+    r = sub.add_parser("register")
+    r.add_argument("--endpoint", default="ws://127.0.0.1:9944")
+    r.add_argument(
+        "--coldkey-uri",
+        required=True,
+        help="Hex seed (0x...), //Alice-style derivation, or BIP39 mnemonic",
+    )
+    r.add_argument("--hotkey-ss58", required=True)
+    r.add_argument("--netuid", type=int, required=True)
+    r.add_argument("--limit", type=float, default=1000.0, help="Max registration cost in TAO")
+
+    m = sub.add_parser("set-max-regs-per-block")
+    m.add_argument("--endpoint", default="ws://127.0.0.1:9944")
+    m.add_argument("--netuid", type=int, required=True)
+    m.add_argument("--value", type=int, required=True)
+    m.add_argument("--sudo-uri", default="//Alice")
+
     args = p.parse_args()
 
     if args.cmd == "disable-commit-reveal":
@@ -256,6 +352,10 @@ def main() -> None:
         if len(uids) != len(weights):
             raise SystemExit("uids and weights length mismatch")
         set_weights(args.endpoint, args.hotkey_uri, args.netuid, uids, weights)
+    elif args.cmd == "register":
+        register(args.endpoint, args.coldkey_uri, args.hotkey_ss58, args.netuid, args.limit)
+    elif args.cmd == "set-max-regs-per-block":
+        set_max_regs_per_block(args.endpoint, args.netuid, args.value, args.sudo_uri)
 
 
 if __name__ == "__main__":

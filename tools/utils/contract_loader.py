@@ -42,10 +42,10 @@ def load_contract(w3: Web3, contract_address: str, artifact_path: Path):
             },
             {
                 "inputs": [
-                    {"internalType": "address", "name": "target", "type": "address"},
-                    {"internalType": "uint16", "name": "netuid", "type": "uint16"},
+                    {"internalType": "bytes32", "name": "destinationColdkey", "type": "bytes32"},
                     {"internalType": "bytes32", "name": "hotkey", "type": "bytes32"},
-                    {"internalType": "address", "name": "recipient", "type": "address"},
+                    {"internalType": "uint16", "name": "originNetuid", "type": "uint16"},
+                    {"internalType": "uint16", "name": "destinationNetuid", "type": "uint16"},
                     {"internalType": "uint256", "name": "amount", "type": "uint256"},
                     {"internalType": "string", "name": "description", "type": "string"}
                 ],
@@ -56,10 +56,10 @@ def load_contract(w3: Web3, contract_address: str, artifact_path: Path):
             },
             {
                 "inputs": [
-                    {"internalType": "address", "name": "target", "type": "address"},
-                    {"internalType": "uint16", "name": "netuid", "type": "uint16"},
+                    {"internalType": "bytes32", "name": "destinationColdkey", "type": "bytes32"},
                     {"internalType": "bytes32", "name": "hotkey", "type": "bytes32"},
-                    {"internalType": "address", "name": "recipient", "type": "address"},
+                    {"internalType": "uint16", "name": "originNetuid", "type": "uint16"},
+                    {"internalType": "uint16", "name": "destinationNetuid", "type": "uint16"},
                     {"internalType": "uint256", "name": "amount", "type": "uint256"},
                     {"internalType": "string", "name": "description", "type": "string"}
                 ],
@@ -116,10 +116,10 @@ def load_contract(w3: Web3, contract_address: str, artifact_path: Path):
             },
             {
                 "inputs": [
-                    {"internalType": "address", "name": "target", "type": "address"},
-                    {"internalType": "uint16", "name": "netuid", "type": "uint16"},
+                    {"internalType": "bytes32", "name": "destinationColdkey", "type": "bytes32"},
                     {"internalType": "bytes32", "name": "hotkey", "type": "bytes32"},
-                    {"internalType": "address", "name": "recipient", "type": "address"},
+                    {"internalType": "uint16", "name": "originNetuid", "type": "uint16"},
+                    {"internalType": "uint16", "name": "destinationNetuid", "type": "uint16"},
                     {"internalType": "uint256", "name": "amount", "type": "uint256"},
                     {"internalType": "string", "name": "description", "type": "string"}
                 ],
@@ -130,10 +130,10 @@ def load_contract(w3: Web3, contract_address: str, artifact_path: Path):
             },
             {
                 "inputs": [
-                    {"internalType": "address", "name": "target", "type": "address"},
-                    {"internalType": "uint16", "name": "netuid", "type": "uint16"},
+                    {"internalType": "bytes32", "name": "destinationColdkey", "type": "bytes32"},
                     {"internalType": "bytes32", "name": "hotkey", "type": "bytes32"},
-                    {"internalType": "address", "name": "recipient", "type": "address"},
+                    {"internalType": "uint16", "name": "originNetuid", "type": "uint16"},
+                    {"internalType": "uint16", "name": "destinationNetuid", "type": "uint16"},
                     {"internalType": "uint256", "name": "amount", "type": "uint256"},
                     {"internalType": "string", "name": "description", "type": "string"}
                 ],
