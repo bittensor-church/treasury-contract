@@ -191,3 +191,14 @@ contract FalseReturnERC20 is MockERC20 {
         return false;
     }
 }
+
+/// @dev Share-based token (stETH-style) that rounds the moved amount down by 1 wei.
+contract ShareRoundingERC20 is MockERC20 {
+    function transfer(address to, uint256 amount) external override returns (bool) {
+        uint256 moved = amount == 0 ? 0 : amount - 1;
+        require(balanceOf[msg.sender] >= moved, "Insufficient balance");
+        balanceOf[msg.sender] -= moved;
+        balanceOf[to] += moved;
+        return true;
+    }
+}

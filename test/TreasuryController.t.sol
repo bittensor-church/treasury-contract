@@ -12,6 +12,7 @@ import {
     MockMetagraph,
     MockERC20,
     FalseReturnERC20,
+    ShareRoundingERC20,
     MockStakingV2,
     RevertingReceiver
 } from "./Mocks.sol";
@@ -329,6 +330,36 @@ contract TreasuryControllerTest is Test {
     }
 
     // ─── ERC20 execution must move the tokens ────────────────────────────────
+
+    function _passAndQueueERC20(address token, uint256 amount, string memory desc) internal returns (uint256 pid) {
+        vm.prank(voter1);
+        pid = controller.proposeERC20Transfer(token, address(target), amount, desc);
+        _passProposal(pid);
+        controller.queueERC20Transfer(token, address(target), amount, desc);
+        vm.warp(block.timestamp + 1 days + 1);
+    }
+
+    function test_ExecuteERC20_Success_ShareTokenRoundsDownOneWei() public {
+        // stETH-style tokens move `amount - 1`; the execute must not get stuck on that rounding.
+        ShareRoundingERC20 shareToken = new ShareRoundingERC20();
+        shareToken.mint(address(timelock), 1000 ether);
+        uint256 pid = _passAndQueueERC20(address(shareToken), 200 ether, "Share token");
+
+        controller.executeERC20Transfer(address(shareToken), address(target), 200 ether, "Share token");
+
+        assertEq(shareToken.balanceOf(address(target)), 200 ether - 1);
+        assertEq(uint256(controller.state(pid)), uint256(IGovernor.ProposalState.Executed));
+    }
+
+    function test_ExecuteERC20_Revert_TokenReturnsFalse_TinyAmount() public {
+        // The rounding tolerance must not let a no-op transfer of a tiny amount through.
+        FalseReturnERC20 badToken = new FalseReturnERC20();
+        badToken.mint(address(timelock), 10);
+        _passAndQueueERC20(address(badToken), 1, "Tiny false return");
+
+        vm.expectRevert(TreasuryController.ERC20TransferFailed.selector);
+        controller.executeERC20Transfer(address(badToken), address(target), 1, "Tiny false return");
+    }
 
     function test_ExecuteERC20_Revert_TokenReturnsFalse() public {
         FalseReturnERC20 badToken = new FalseReturnERC20();
