@@ -162,6 +162,13 @@ python3 tools/propose_proposal.py $GOVERNOR \
     --private-key $PRIVATE_KEY
 ```
 
+**Binding the proposal to you (recommended on public networks):** proposal ids are computed from public inputs
+only, so anyone who sees your pending transaction can submit the same proposal first, become its proposer and
+cancel it while it is Pending (a cancelled id can never be proposed again). Pass `--bind-proposer` to append
+`#proposer=<your address>` to the description; the contract then rejects the same proposal from any other sender.
+The script prints the full description; use that exact string for `queue_proposal.py` and `execute_proposal.py`.
+Do not use it with `propose_or_vote_proposal.py`, where several validators must submit the same description.
+
 *Note the `Proposal ID` returned in the logs.*
 
 ### 1b. Propose or Vote — `propose_or_vote_proposal.py`

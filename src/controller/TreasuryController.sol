@@ -73,6 +73,7 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
     event ProposalFinalized(uint256 indexed proposalId, uint256 forVotes, uint256 threshold, bool passed);
 
     error InvalidVoteSupport();
+    error ERC20TransferFailed();
     error VoteBySigDisabled();
     error VoteWithParamsDisabled();
     error NotYetFinalizable();
@@ -339,7 +340,16 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
         _updateLimit(bytes32(uint256(uint160(token))), amount, ERC20_LIMIT);
         (address[] memory targets, uint256[] memory values, bytes[] memory calldatas) =
             _buildERC20Payload(token, recipient, amount);
-        return super.execute(targets, values, calldatas, keccak256(bytes(description)));
+
+        // The timelock calls `transfer` with a low-level call and ignores its return value, so a token that
+        // returns false (or does nothing) would leave the proposal Executed and the limit used with no tokens
+        // moved. Require the vault balance to drop by at least `amount`; otherwise revert so the proposal
+        // stays Queued and the limit is not consumed.
+        address vault = timelock();
+        uint256 balanceBefore = IERC20(token).balanceOf(vault);
+        uint256 proposalId = super.execute(targets, values, calldatas, keccak256(bytes(description)));
+        if (IERC20(token).balanceOf(vault) + amount > balanceBefore) revert ERC20TransferFailed();
+        return proposalId;
     }
 
     function executeAlphaTransfer(
