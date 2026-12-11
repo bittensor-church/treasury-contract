@@ -63,8 +63,20 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
         mapping(bytes32 => bool) hotkeyVoted;
     }
 
+    struct Spend {
+        uint256 timestamp;
+        uint256 amount;
+    }
+
+    /// @dev Spends of one asset in time order. Entries before `head` have left the window.
+    struct SpendWindow {
+        Spend[] spends;
+        uint256 head;
+        uint256 total;
+    }
+
     mapping(uint256 => ProposalTallies) private _proposalTallies;
-    mapping(uint256 => mapping(bytes32 => uint256)) public periodSpent;
+    mapping(bytes32 => SpendWindow) private _spendWindows;
     mapping(uint256 => mapping(uint16 => uint256)) public periodProposed;
 
     mapping(uint256 => bool) private _finalized;
@@ -356,10 +368,35 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
         return super.execute(targets, values, calldatas, keccak256(bytes(description)));
     }
 
+    /// @dev Rolling window: the sum of spends in any LIMIT_RESET_PERIOD seconds stays <= limit. A spend at
+    /// time t counts until t + LIMIT_RESET_PERIOD. A fixed calendar window would let an executor spend the
+    /// limit at the end of one period and again at the start of the next, i.e. 2x within seconds.
     function _updateLimit(bytes32 assetId, uint256 amount, uint256 limit) internal {
-        uint256 currentPeriod = block.timestamp / LIMIT_RESET_PERIOD;
-        require(periodSpent[currentPeriod][assetId] + amount <= limit, "Limit exceeded");
-        periodSpent[currentPeriod][assetId] += amount;
+        SpendWindow storage w = _spendWindows[assetId];
+
+        // Each spend is removed at most once, so the loop is O(1) amortized.
+        uint256 head = w.head;
+        uint256 total = w.total;
+        uint256 len = w.spends.length;
+        while (head < len && w.spends[head].timestamp + LIMIT_RESET_PERIOD <= block.timestamp) {
+            total -= w.spends[head].amount;
+            delete w.spends[head];
+            head++;
+        }
+
+        require(total + amount <= limit, "Limit exceeded");
+
+        w.spends.push(Spend({ timestamp: block.timestamp, amount: amount }));
+        w.head = head;
+        w.total = total + amount;
+    }
+
+    /// @notice Amount of `assetId` spent in the current rolling window (the last LIMIT_RESET_PERIOD seconds).
+    function spentInWindow(bytes32 assetId) external view returns (uint256 total) {
+        SpendWindow storage w = _spendWindows[assetId];
+        for (uint256 i = w.head; i < w.spends.length; i++) {
+            if (w.spends[i].timestamp + LIMIT_RESET_PERIOD > block.timestamp) total += w.spends[i].amount;
+        }
     }
 
     function _propose(

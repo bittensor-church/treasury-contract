@@ -628,8 +628,92 @@ contract TreasuryControllerTest is Test {
         vm.expectRevert("I refuse refunds");
         controller.executeNativeTransfer(address(failTarget), amount, desc);
 
-        uint256 currentPeriod = block.timestamp / (RESET_PERIOD_MINUTES * 60);
-        assertEq(controller.periodSpent(currentPeriod, bytes32(0)), 0);
+        assertEq(controller.spentInWindow(bytes32(0)), 0);
+    }
+
+    // ─── Rolling spend window ────────────────────────────────────────────────
+
+    uint256 constant RESET_PERIOD = RESET_PERIOD_MINUTES * 60;
+
+    /// Proposes, passes and queues a native transfer. Returns the timestamp from which it can execute.
+    function _passAndQueueNative(uint256 amount, string memory desc) internal returns (uint256 readyAt) {
+        uint256 pid = _createNativeProposal(voter1, amount, desc);
+        _passProposal(pid);
+        controller.queueNativeTransfer(address(target), amount, desc);
+        readyAt = block.timestamp + 1 days + 1;
+    }
+
+    function test_RateLimit_RollingWindow_NoBurstAcrossOldPeriodBoundary() public {
+        vm.deal(address(timelock), TAO_LIMIT * 2);
+        _passAndQueueNative(TAO_LIMIT, "Full A");
+        uint256 readyAt = _passAndQueueNative(TAO_LIMIT, "Full B");
+
+        // The last second of a fixed period, then the first second of the next one.
+        uint256 boundary = (readyAt / RESET_PERIOD + 1) * RESET_PERIOD;
+        vm.warp(boundary - 1);
+        controller.executeNativeTransfer(address(target), TAO_LIMIT, "Full A");
+
+        vm.warp(boundary);
+        vm.expectRevert("Limit exceeded");
+        controller.executeNativeTransfer(address(target), TAO_LIMIT, "Full B");
+
+        // A full period after the first spend, the limit is available again.
+        vm.warp(boundary - 1 + RESET_PERIOD);
+        controller.executeNativeTransfer(address(target), TAO_LIMIT, "Full B");
+        assertEq(address(target).balance, TAO_LIMIT * 2);
+    }
+
+    function test_RateLimit_RollingWindow_PartialExpiry() public {
+        vm.deal(address(timelock), TAO_LIMIT * 2);
+        uint256 a = 600 ether;
+        uint256 b = 400 ether;
+        _passAndQueueNative(a, "Spend A");
+        _passAndQueueNative(b, "Spend B");
+        uint256 readyAt = _passAndQueueNative(a, "Spend C");
+
+        // Not `t0 = block.timestamp`: the optimizer may re-read TIMESTAMP after a later vm.warp.
+        uint256 t0 = readyAt;
+        vm.warp(t0);
+        controller.executeNativeTransfer(address(target), a, "Spend A");
+        assertEq(controller.spentInWindow(bytes32(0)), a);
+
+        vm.warp(t0 + RESET_PERIOD / 2);
+        controller.executeNativeTransfer(address(target), b, "Spend B");
+        assertEq(controller.spentInWindow(bytes32(0)), a + b);
+
+        // One second before A leaves the window, the window is still full.
+        vm.warp(t0 + RESET_PERIOD - 1);
+        vm.expectRevert("Limit exceeded");
+        controller.executeNativeTransfer(address(target), a, "Spend C");
+
+        // A leaves the window; B (400) still counts, so 600 fits exactly.
+        vm.warp(t0 + RESET_PERIOD);
+        assertEq(controller.spentInWindow(bytes32(0)), b);
+        controller.executeNativeTransfer(address(target), a, "Spend C");
+        assertEq(controller.spentInWindow(bytes32(0)), b + a);
+
+        // After B also leaves, only C counts.
+        vm.warp(t0 + RESET_PERIOD / 2 + RESET_PERIOD);
+        assertEq(controller.spentInWindow(bytes32(0)), a);
+    }
+
+    function test_RateLimit_RollingWindow_AssetsAreIndependent() public {
+        vm.deal(address(timelock), TAO_LIMIT);
+        uint256 readyAt = _passAndQueueNative(TAO_LIMIT, "Native full");
+
+        bytes32 dst = bytes32("dstColdkey");
+        bytes32 hk = bytes32("hk");
+        vm.prank(voter1);
+        uint256 pid = controller.proposeAlphaTransfer(dst, hk, 5, 5, ALPHA_LIMIT, "Alpha full");
+        _passProposal(pid);
+        controller.queueAlphaTransfer(dst, hk, 5, 5, ALPHA_LIMIT, "Alpha full");
+
+        vm.warp(readyAt + 1 days);
+        controller.executeNativeTransfer(address(target), TAO_LIMIT, "Native full");
+        controller.executeAlphaTransfer(dst, hk, 5, 5, ALPHA_LIMIT, "Alpha full");
+
+        assertEq(controller.spentInWindow(bytes32(0)), TAO_LIMIT);
+        assertEq(controller.spentInWindow(keccak256(abi.encode("alpha", uint16(5)))), ALPHA_LIMIT);
     }
 
     function test_ProposeOrVote_Native_Lifecycle() public {
