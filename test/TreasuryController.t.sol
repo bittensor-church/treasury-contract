@@ -863,6 +863,30 @@ contract TreasuryControllerTest is Test {
         assertEq(uint256(controller.state(pid)), uint256(IGovernor.ProposalState.Succeeded));
     }
 
+    function test_Finalize_Revert_CanceledProposal() public {
+        address[] memory targets = new address[](1);
+        uint256[] memory values = new uint256[](1);
+        bytes[] memory calldatas = new bytes[](1);
+        targets[0] = address(target);
+        values[0] = 42;
+        calldatas[0] = "";
+        string memory desc = "Canceled before voting";
+
+        uint256 pid = _createNativeProposal(voter1, 42, desc);
+        vm.prank(voter1);
+        controller.cancel(targets, values, calldatas, keccak256(bytes(desc)));
+        _rollToActive();
+        _rollToEnd();
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IGovernor.GovernorUnexpectedProposalState.selector, pid, IGovernor.ProposalState.Canceled, bytes32(0)
+            )
+        );
+        controller.finalize(pid);
+        assertFalse(controller.isFinalized(pid));
+    }
+
     function test_Finalize_Permissionless() public {
         uint256 pid = _createNativeProposal(voter1, 10, "Anyone Finalizes");
         _rollToActive();
