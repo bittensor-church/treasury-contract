@@ -42,6 +42,9 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
     address constant UID_LOOKUP_ADDRESS = 0x0000000000000000000000000000000000000806;
     address constant STAKING_V2_ADDRESS = 0x0000000000000000000000000000000000000805;
 
+    /// @dev 21,000,000 alpha per subnet, in rao (1 alpha = 1e9).
+    uint256 public constant MAX_ALPHA_SUPPLY_RAO = 21_000_000 * 1e9;
+
     uint16 public immutable TARGET_NETUID;
     uint256 public immutable SUPPORT_THRESHOLD_NUMERATOR;
 
@@ -74,6 +77,7 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
     error VoteWithParamsDisabled();
     error NotYetFinalizable();
     error AlreadyFinalized();
+    error AlphaAmountTooLarge();
 
     modifier onlyValidator(address account) {
         require(_isValidator(account), "Not a validator");
@@ -106,6 +110,9 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
 
         require(_limitResetPeriodMinutes > 0, "Invalid reset period");
         TAO_LIMIT = _taoLimit;
+        // Alpha amounts are denominated in rao (1 alpha = 1e9). A limit above a subnet's maximum
+        // alpha supply cannot constrain anything and almost certainly means the wrong unit was used.
+        require(_alphaLimit <= MAX_ALPHA_SUPPLY_RAO, "Invalid alpha limit");
         ALPHA_LIMIT = _alphaLimit;
         ERC20_LIMIT = _erc20Limit;
         LIMIT_RESET_PERIOD = _limitResetPeriodMinutes * 60;
@@ -148,7 +155,10 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
         uint16 originNetuid,
         uint16 destinationNetuid,
         uint256 amount
-    ) internal pure returns (address[] memory targets, uint256[] memory values, bytes[] memory calldatas) {
+    ) internal view returns (address[] memory targets, uint256[] memory values, bytes[] memory calldatas) {
+        // Above the per-period limit a transfer could never execute. This also keeps out amounts
+        // >= u64::MAX, which the chain reads as "the whole position" instead of literally.
+        if (amount > ALPHA_LIMIT) revert AlphaAmountTooLarge();
         targets = new address[](1);
         values = new uint256[](1);
         calldatas = new bytes[](1);
@@ -523,6 +533,10 @@ contract TreasuryController is Governor, GovernorSettings, GovernorTimelockContr
     }
 
     function finalize(uint256 proposalId) external {
+        // proposalDeadline() is 0 for an unknown id, so without this check anyone could
+        // finalize a future proposal id (derivable from public inputs) as failed before it
+        // is proposed, making that proposal permanently unpassable.
+        if (proposalSnapshot(proposalId) == 0) revert GovernorNonexistentProposal(proposalId);
         if (_finalized[proposalId]) revert AlreadyFinalized();
         if (clock() <= proposalDeadline(proposalId)) revert NotYetFinalizable();
 

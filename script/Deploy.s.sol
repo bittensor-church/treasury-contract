@@ -22,7 +22,7 @@ contract DeployGovernance is Script {
         uint256 quorumNumeratorEnv = vm.envOr("QUORUM_BPS", uint256(5000));
 
         uint256 taoLimit = vm.envOr("TAO_LIMIT", uint256(1000 ether));
-        uint256 alphaLimit = vm.envOr("ALPHA_LIMIT", uint256(5000 ether));
+        uint256 alphaLimit = vm.envOr("ALPHA_LIMIT", uint256(5000 * 1e9)); // rao: 1 alpha = 1e9
         uint256 erc20Limit = vm.envOr("ERC20_LIMIT", uint256(10000 ether));
         uint256 resetPeriod = vm.envOr("LIMIT_RESET_PERIOD_MIN", uint256(10080)); // Default: 1 week
         uint256 proposalResetPeriod = vm.envOr("PROPOSAL_LIMIT_RESET_PERIOD_MIN", uint256(1440)); // Default: 1 day

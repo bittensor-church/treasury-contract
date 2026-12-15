@@ -145,7 +145,8 @@ Localnet deploy parameters (tight for fast iteration):
 | `VOTING_PERIOD` | `10` | Voting window (blocks) |
 | `QUORUM_BPS` | `100` | 1% quorum |
 | `PROPOSAL_EXPIRATION` | `1000` | Blocks after succeed before expiry |
-| `TAO_LIMIT` | `1000 ether` | Max TAO transfer per period |
+| `TAO_LIMIT` | `1000 ether` | Max TAO transfer per period (wei, 1 TAO = 1e18) |
+| `ALPHA_LIMIT` | `5000000000000` | Max alpha transfer per period (rao, 1 α = 1e9 — **not** wei; the constructor rejects anything above 21,000,000 α = `21e15`) |
 | `LIMIT_RESET_PERIOD_MIN` | `10080` | Spend window (minutes, default 1 week) |
 
 ### Phase 6: Fund vault

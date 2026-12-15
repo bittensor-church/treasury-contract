@@ -32,6 +32,9 @@ jobs:
 
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
+        with:
+          # Pinned so `forge fmt --check` output doesn't change with each Foundry release.
+          version: v1.10.1
 
       - name: Show Forge version
         run: forge --version
